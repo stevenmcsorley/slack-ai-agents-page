@@ -1,0 +1,64 @@
+name: Code Review Partner
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main, develop]
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  # Get full history for context
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+    
+    - name: Install dependencies
+      run: |
+        pip install -r requirements.txt
+        pip install black pylint mypy bandit pytest
+    
+    - name: Run static analysis
+      run: |
+        # Run standard linters
+        black --check --diff .
+        pylint --rcfile=.pylintrc $(git ls-files '*.py')
+        mypy .
+        bandit -r . -f json -o bandit-report.json
+    
+    - name: Run custom code review agent
+      env:
+        OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        python scripts/code_review_agent.py \
+          --repo ${{ github.repository }} \
+          --pr ${{ github.event.pull_request.number }} \
+          --commit ${{ github.sha }}
+    
+    - name: Post review comment
+      if: always
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          let reviewReport = '';
+          try {
+            reviewReport = fs.readFileSync('review-report.md', 'utf8');
+          } catch (error) {
+            reviewReport = 'No detailed review report generated.';
+          }
+          
+          github.rest.issues.createComment({
+            issue_number: context.issue.number,
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            body: `## 🤖 Code Review Partner Analysis\n\n${reviewReport}\n\n---\n*This review was generated automatically. Please provide feedback on its usefulness.*`
+          });
